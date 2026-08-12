@@ -1,4 +1,9 @@
-"""Atmoce Cloud API client — read-only monitoring fallback."""
+"""Atmoce Cloud API client — read-only monitoring fallback (partner Open API).
+
+Note: the battery SOC limits are handled by ``web_client.AtmoceWebClient`` (the
+owner's normal login), not here — the Open API needs partner credentials that
+most owners don't have.
+"""
 from __future__ import annotations
 
 import logging

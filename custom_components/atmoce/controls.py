@@ -12,12 +12,19 @@ from homeassistant.const import UnitOfPower, UnitOfTime, PERCENTAGE
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from .const import (
+    END_OF_CHARGE_SOC_MAX,
+    END_OF_CHARGE_SOC_MIN,
+    END_OF_DISCHARGE_SOC_MAX,
+    END_OF_DISCHARGE_SOC_MIN,
     FORCED_CMD_AUTO,
     FORCED_CMD_CHARGE,
     FORCED_CMD_DISCHARGE,
     FORCED_MODE_BOTH,
     FORCED_MODE_DURATION,
     FORCED_MODE_SOC,
+    KEY_BATTERY_RESERVED_SOC,
+    KEY_END_OF_CHARGE_SOC,
+    KEY_END_OF_DISCHARGE_SOC,
 )
 from .coordinator import AtmoceCoordinator
 from .sensor import _device_info
@@ -144,6 +151,75 @@ class AtmoceDispatchPower(AtmoceNumber):
         await self.coordinator.async_request_refresh()
 
 
+# ── Battery SOC limits (web portal login) ─────────────────────────────────────
+# These map to the charge / discharge / safety-reserve limits editable in the
+# ATMOZEN app. They are NOT available over Modbus, so they are read and written
+# through the web-portal private API and are only available when the Atmoce Cloud
+# login (email + password) is configured.
+
+class AtmoceCloudSOCNumber(AtmoceNumber):
+    """Base for a battery SOC limit backed by the web-portal login."""
+
+    _attr_native_step = 1
+    _attr_native_unit_of_measurement = PERCENTAGE
+
+    @property
+    def available(self) -> bool:
+        # Writing (and reading) these requires the web-portal login.
+        return super().available and self.coordinator.soc_control_available
+
+    async def async_set_native_value(self, value: float) -> None:
+        await self.coordinator.async_set_cloud_soc_limit(self._key, int(value))
+
+
+class AtmoceEndOfChargeSOC(AtmoceCloudSOCNumber):
+    """Charge limit — the SOC at which charging stops (endOfChargeSOC)."""
+
+    _attr_native_min_value = END_OF_CHARGE_SOC_MIN
+    _attr_native_max_value = END_OF_CHARGE_SOC_MAX
+    _attr_icon = "mdi:battery-high"
+    _attr_translation_key = "end_of_charge_soc"
+
+    def __init__(self, coordinator: AtmoceCoordinator) -> None:
+        super().__init__(coordinator, KEY_END_OF_CHARGE_SOC)
+
+
+class AtmoceEndOfDischargeSOC(AtmoceCloudSOCNumber):
+    """Discharge limit — the SOC at which discharging stops (endOfDischargeSOC)."""
+
+    _attr_native_min_value = END_OF_DISCHARGE_SOC_MIN
+    _attr_native_max_value = END_OF_DISCHARGE_SOC_MAX
+    _attr_icon = "mdi:battery-low"
+    _attr_translation_key = "end_of_discharge_soc"
+
+    def __init__(self, coordinator: AtmoceCoordinator) -> None:
+        super().__init__(coordinator, KEY_END_OF_DISCHARGE_SOC)
+
+
+class AtmoceBatteryReservedSOC(AtmoceCloudSOCNumber):
+    """Safety/backup reserve — battery stops discharging here except on a grid outage.
+
+    Valid range is [endOfDischargeSOC, endOfChargeSOC]; the bounds follow the two
+    other limits dynamically.
+    """
+
+    _attr_icon = "mdi:battery-lock"
+    _attr_translation_key = "battery_reserved_soc"
+
+    def __init__(self, coordinator: AtmoceCoordinator) -> None:
+        super().__init__(coordinator, KEY_BATTERY_RESERVED_SOC)
+
+    @property
+    def native_min_value(self) -> float:
+        low = self.coordinator.data.get(KEY_END_OF_DISCHARGE_SOC)
+        return float(low) if low is not None else float(END_OF_DISCHARGE_SOC_MIN)
+
+    @property
+    def native_max_value(self) -> float:
+        high = self.coordinator.data.get(KEY_END_OF_CHARGE_SOC)
+        return float(high) if high is not None else float(END_OF_CHARGE_SOC_MAX)
+
+
 # ══════════════════════════════════════════════════════════════════════════════
 # SELECT entities
 # ══════════════════════════════════════════════════════════════════════════════
@@ -176,6 +252,10 @@ class AtmoceForcedCommandSelect(CoordinatorEntity[AtmoceCoordinator], SelectEnti
     async def async_select_option(self, option: str) -> None:
         cmd = self._OPTION_TO_CMD[option]
         await self.coordinator.async_set_forced_command(cmd)
+        # "Battery managed" hands full control back to the battery: besides exiting
+        # forced mode, drop out of remote control so it self-manages (self-use/TOU).
+        if cmd == FORCED_CMD_AUTO:
+            await self.coordinator.async_set_remote_control(False)
         await self.coordinator.async_request_refresh()
 
 
@@ -228,21 +308,3 @@ class AtmoceResetButton(CoordinatorEntity[AtmoceCoordinator], ButtonEntity):
 
     async def async_press(self) -> None:
         await self.coordinator.async_reset_gateway()
-
-
-class AtmoceAutoModeButton(CoordinatorEntity[AtmoceCoordinator], ButtonEntity):
-    """Shortcut button: immediately return battery to self-managed mode."""
-
-    _attr_has_entity_name = True
-    _attr_translation_key = "auto_mode"
-    _attr_icon = "mdi:battery-heart-variant"
-
-    def __init__(self, coordinator: AtmoceCoordinator) -> None:
-        super().__init__(coordinator)
-        self._attr_unique_id = f"{coordinator.serial_number}_auto_mode"
-        self._attr_device_info = _device_info(coordinator)
-
-    async def async_press(self) -> None:
-        await self.coordinator.async_set_forced_command(FORCED_CMD_AUTO)
-        await self.coordinator.async_set_remote_control(False)
-        await self.coordinator.async_request_refresh()
