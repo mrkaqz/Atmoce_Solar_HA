@@ -11,8 +11,7 @@
 
 Full local control and monitoring of **Atmoce solar + battery systems** via **Modbus TCP**, with an optional read-only Cloud API fallback.
 
-Tested with the **Atmoce MS-7K-U** (7 kWh LFP battery) and compatible with MC100, MC100-T and MG100 gateways. 
-Try on your installation and please report any suggestion or issue at the repository.
+Still under testing with the **Atmoce MS-7K-U** (7 kWh LFP battery). Should be compatible with MC100, MC100-T and MG100 gateways. Try on your installation and please report so any needed fix can be done.
 
 ---
 
@@ -20,7 +19,7 @@ Try on your installation and please report any suggestion or issue at the reposi
 
 - **24 sensor entities** — grid, PV, battery, system and computed metrics
 - **Full battery control** — force charge/discharge, set target SOC, duration and power
-- **Battery Auto Mode button** — one-tap return to automatic self-managed mode
+- **"Battery Managed" mode** — one selection returns the battery to automatic self-managed mode (also drops out of remote control)
 - **Battery model selector** in setup — MS-7K-U pre-configured, manual entry for other models
 - **Automatic Modbus→Cloud fallback** (optional) if the gateway is temporarily unreachable
 - **Active data source sensor** — always know whether you are reading Modbus or Cloud
@@ -90,10 +89,29 @@ Try on your installation and please report any suggestion or issue at the reposi
 | `number.atmoce_forced_duration` | Duration for forced operation (0–1440 min) |
 | `number.atmoce_forced_power` | Power for forced charge (0–max charge kW) |
 | `number.atmoce_dispatch_power` | Dispatch power setpoint in kW (negative = charge) |
-| `select.atmoce_battery_command` | Forced Charge / Forced Discharge / Battery Managed |
+| `select.atmoce_battery_command` | Forced Charge / Forced Discharge / Battery Managed (this last option also turns Remote Control off) |
 | `select.atmoce_forced_mode_type` | Target SOC / Duration / SOC + Duration |
-| `button.atmoce_battery_auto_mode` | One-tap return to automatic mode |
 | `button.atmoce_reset_gateway` | Reset the Atmoce gateway |
+
+> **Removed in 1.2.1:** `button.atmoce_battery_auto_mode` no longer exists — its behaviour is now the
+> `battery_managed` option of `select.atmoce_battery_command`. Automations that pressed the button
+> must call `select.select_option` instead (see the example below).
+
+The `select` options are passed as translation keys, not display names — use `forced_charge`,
+`forced_discharge`, `battery_managed` and `target_soc`, `duration`, `soc_and_duration` in service
+calls, regardless of the language shown in the UI.
+
+### Battery SOC limits (Atmoce Cloud login)
+
+These match the charge / discharge / safety-reserve limits editable in the ATMOZEN app. They are **not exposed over Modbus** (the Modbus protocol only offers read-only power limits and no reserve register), so they are read and written through the **same private web-portal API the app uses**, signed in with your **normal atmocecloud.com login (email + password)** — no partner API keys required. Enter your login in **Settings → Devices & Services → Atmoce Battery → Configure**. The values are read once at startup and refreshed after each change (no continuous polling). If no login is configured, these three entities stay unavailable and everything else (local Modbus) works normally.
+
+| Entity | Portal field | Description |
+|--------|--------------|-------------|
+| `number.atmoce_charge_limit_soc` | `storageChargeCutoffSoc` | SOC at which charging stops (80–100 %) |
+| `number.atmoce_discharge_limit_soc` | `storageDischargeCutoffSoc` | SOC at which discharging stops (0–30 %) |
+| `number.atmoce_backup_reserve_soc` | `backupSoc` | Reserve kept for backup — the battery stops discharging here except during a grid outage (range between the two limits above) |
+
+> This uses an unofficial API and may change if Atmoce updates their portal.
 
 ---
 
@@ -137,9 +155,11 @@ automation:
         entity_id: sensor.atmoce_battery_soc
         above: 80
     action:
-      - service: button.press
+      - service: select.select_option
         target:
-          entity_id: button.atmoce_battery_auto_mode
+          entity_id: select.atmoce_battery_command
+        data:
+          option: "battery_managed"
 ```
 
 ---

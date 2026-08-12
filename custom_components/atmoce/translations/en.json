@@ -53,7 +53,10 @@
       "forced_target_soc": { "name": "Forced Target SOC" },
       "forced_duration":   { "name": "Forced Duration" },
       "forced_power":      { "name": "Forced Power" },
-      "dispatch_power":    { "name": "Dispatch Power" }
+      "dispatch_power":    { "name": "Dispatch Power" },
+      "end_of_charge_soc":    { "name": "Charge Limit SOC" },
+      "end_of_discharge_soc": { "name": "Discharge Limit SOC" },
+      "battery_reserved_soc": { "name": "Backup Reserve SOC" }
     },
     "select": {
       "battery_command": {
@@ -74,8 +77,7 @@
       }
     },
     "button": {
-      "reset_gateway": { "name": "Reset Gateway" },
-      "auto_mode":     { "name": "Battery Auto Mode" }
+      "reset_gateway": { "name": "Reset Gateway" }
     }
   }
 }
