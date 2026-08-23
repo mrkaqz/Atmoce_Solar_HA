@@ -7,6 +7,21 @@
 [![hacs_badge](https://img.shields.io/badge/HACS-Custom-orange.svg)](https://github.com/hacs/integration)
 [![GitHub release](https://img.shields.io/github/release/pacorola/Atmoce_battery_HA.svg)](https://github.com/pacorola/Atmoce_battery_HA/releases)
 
+> ## ⚠️ This fork is retired — please use the upstream project
+>
+> It existed to make entity names translatable, which
+> [pacorola/Atmoce_battery_HA](https://github.com/pacorola/Atmoce_battery_HA) now does itself —
+> covering more entities and adding French. There is nothing left here that upstream does not do
+> better, so this repository is no longer maintained and will not receive updates.
+>
+> **Switch to upstream:** in HACS remove this custom repository, add
+> `https://github.com/pacorola/Atmoce_battery_HA` as an Integration, reinstall **Atmoce Battery**
+> and restart Home Assistant. Your settings and entity history are preserved — the integration
+> domain and every entity `unique_id` are unchanged, so nothing is renamed and nothing needs
+> reconfiguring.
+>
+> Note that upstream requires **Home Assistant 2024.11.0 or newer**.
+
 > **Fork** of [pacorola/Atmoce_battery_HA](https://github.com/pacorola/Atmoce_battery_HA)
 
 Full local control and monitoring of **Atmoce solar + battery systems** via **Modbus TCP**, with an optional read-only Cloud API fallback.
