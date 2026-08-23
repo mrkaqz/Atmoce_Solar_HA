@@ -1,277 +1,83 @@
 {
-  "config": {
-    "step": {
-      "user": {
-        "title": "Atmoce Gateway — Connection",
-        "description": "Enter the local IP address of your Atmoce Gateway (MC100 / MG100).",
-        "data": {
-          "host": "IP address",
-          "port": "Modbus TCP port",
-          "slave": "Modbus Slave ID (1–247)"
-        },
-        "data_description": {
-          "slave": "Only change this if your gateway was configured with a non-default Slave ID. Leave it at 1 if unsure."
-        }
-      },
-      "battery": {
-        "title": "Batteries",
-        "description": "How many Atmoce MS-7K-U batteries are installed? Atmoce ships a single 7 kWh unit, so the count is all that is needed to work out the usable capacity and the power limits. An MS-14K-U is two of these units.",
-        "data": {
-          "battery_count": "Number of batteries",
-          "manual_specs": "Enter specifications manually instead"
-        },
-        "data_description": {
-          "battery_count": "Each unit adds 7 kWh, 3.75 kW of charge power and 4.5 kW of discharge power.",
-          "manual_specs": "Tick this for different hardware, or if your inverter caps the total power below the sum of the units."
-        }
-      },
-      "manual_battery": {
-        "title": "Manual battery specs",
-        "description": "Enter your battery specifications manually.",
-        "data": {
-          "capacity_kwh": "Usable capacity (kWh)",
-          "charge_kw": "Max continuous charge power (kW)",
-          "discharge_kw": "Max continuous discharge power (kW)"
-        }
-      },
-      "cloud": {
-        "title": "atmocecloud.com account (optional)",
-        "description": "Enter **your normal atmocecloud.com login**, the same one you use in the ATMOZEN app.\n\nIt drives the **battery limits**: end-of-charge SOC, end-of-discharge SOC and backup reserve. Those three settings do not exist over Modbus, so this is the only way to change them from Home Assistant.\n\nLeave it blank and everything else still works, but those three controls will show as unavailable.",
-        "data": {
-          "cloud_web_email": "atmocecloud.com email",
-          "cloud_web_password": "atmocecloud.com password"
-        },
-        "data_description": {
-          "cloud_web_email": "The email you sign in with at atmocecloud.com or in the ATMOZEN app.",
-          "cloud_web_password": "The password for that same account. It is stored in your Home Assistant and never appears in diagnostics."
-        }
-      },
-      "fallback": {
-        "title": "Cloud monitoring fallback (advanced)",
-        "description": "**Almost nobody needs this step — just press Submit.**\n\nIt covers one rare case: the gateway stops answering over Modbus on your local network. If that happens and you enable this, the integration keeps reading data from the Atmoce Open API for the duration of the outage. It is backup monitoring only; it adds no controls.\n\nIt needs `app_key` and `app_secret`, which **do not ship with your hardware and cannot be generated from any website**. Per the Open API manual (§3.1.2) the installer requests them by email from Atmoce support, giving the installer name, system name and system overview, and accepting the API licence. They are meant for installers and integrators managing several sites.\n\nIf you do not have them, leave the toggle off and the fields empty.",
-        "data": {
-          "cloud_enabled": "Enable Cloud monitoring fallback",
-          "cloud_app_key": "API app_key (Open API)",
-          "cloud_app_secret": "API app_secret (Open API)",
-          "modbus_retry_count": "Modbus failures before Cloud fallback"
-        },
-        "data_description": {
-          "cloud_enabled": "Only turn this on if Atmoce support has given you an app_key and app_secret; without them the form will not let you continue.",
-          "cloud_app_key": "Issued by Atmoce support. It is not your password and cannot be generated from the portal.",
-          "cloud_app_secret": "Issued together with the app_key.",
-          "modbus_retry_count": "How many consecutive Modbus failures before falling back to the Cloud."
-        }
-      },
-      "reauth_confirm": {
-        "title": "Re-authenticate — gateway IP changed",
-        "data": {
-          "host": "New IP address",
-          "port": "Modbus TCP port"
-        }
-      },
-      "reconfigure": {
-        "title": "Battery stack",
-        "description": "Use this after adding or removing a battery. Capacity and power limits are set once at setup and feed the autonomy sensor and the forced-power sliders, so they need restating when the stack changes.\n\nNothing else is touched: your gateway, credentials and entity history all stay as they are.",
-        "data": {
-          "battery_count": "Number of batteries"
-        },
-        "data_description": {
-          "battery_count": "Each MS-7K-U unit adds 7 kWh, 3.75 kW of charge power and 4.5 kW of discharge power. An MS-14K-U counts as two units."
-        }
-      }
-    },
-    "error": {
-      "cannot_connect": "Cannot connect to the Atmoce gateway. Check the IP address and that Modbus TCP is enabled.",
-      "cloud_credentials_required": "Both app_key and app_secret are required when Cloud fallback is enabled."
-    },
-    "abort": {
-      "already_configured": "This gateway is already configured.",
-      "reauth_successful": "Re-authentication successful.",
-      "reconfigure_successful": "Battery stack updated."
-    }
-  },
-  "options": {
-    "step": {
-      "init": {
-        "title": "Atmoce options",
-        "description": "Two independent features, with separate credentials.\n\n**Battery limits** (charge/discharge/reserve): just your atmocecloud.com login, email and password.\n\n**Monitoring fallback**: Open API `app_key` and `app_secret`, requested from Atmoce support — they do not ship with the hardware. If you do not have them, leave those fields empty and the toggle off.",
-        "data": {
-          "modbus_retry_count": "Modbus failures before Cloud fallback",
-          "cloud_enabled": "Enable Cloud monitoring fallback",
-          "cloud_app_key": "API app_key (Open API, optional)",
-          "cloud_app_secret": "API app_secret (Open API, optional)",
-          "cloud_web_email": "atmocecloud.com email (for battery SOC limits)",
-          "cloud_web_password": "atmocecloud.com password"
-        },
-        "data_description": {
-          "modbus_retry_count": "How many consecutive Modbus failures before falling back to the Cloud.",
-          "cloud_enabled": "Only turn this on if you have an app_key and app_secret.",
-          "cloud_app_key": "Requested from Atmoce support. Leave empty if you do not have one.",
-          "cloud_app_secret": "Issued together with the app_key. Leave empty if you do not have one.",
-          "cloud_web_email": "The email you sign in with at atmocecloud.com or in the ATMOZEN app.",
-          "cloud_web_password": "The password for that same account. It comes pre-filled with the stored one: clearing it also clears it from the configuration."
-        }
-      }
-    },
-    "error": {
-      "cloud_credentials_required": "Both app_key and app_secret are required when Cloud fallback is enabled."
-    }
-  },
   "entity": {
     "sensor": {
-      "grid_voltage": {
-        "name": "Grid Voltage"
-      },
-      "grid_current": {
-        "name": "Grid Current"
-      },
-      "grid_power": {
-        "name": "Grid Power"
-      },
-      "grid_energy_daily": {
-        "name": "Grid Energy Daily"
-      },
-      "grid_energy_total": {
-        "name": "Grid Energy Total"
-      },
-      "elec_sales_daily": {
-        "name": "Electricity Sold Daily"
-      },
-      "elec_sales_total": {
-        "name": "Electricity Sold Total"
-      },
-      "pv_power": {
-        "name": "PV Power"
-      },
-      "pv_energy_daily": {
-        "name": "PV Energy Daily"
-      },
-      "pv_energy_total": {
-        "name": "PV Energy Total"
-      },
-      "pv_self_consumption_rate": {
-        "name": "PV Self Consumption Rate"
-      },
-      "battery_soc": {
-        "name": "Battery SOC"
-      },
-      "battery_power": {
-        "name": "Battery Power"
-      },
+      "grid_voltage":             { "name": "Grid Voltage" },
+      "grid_current":             { "name": "Grid Current" },
+      "grid_power":               { "name": "Grid Power" },
+      "grid_energy_daily":        { "name": "Grid Energy Daily" },
+      "grid_energy_total":        { "name": "Grid Energy Total" },
+      "elec_sales_daily":         { "name": "Electricity Sold Daily" },
+      "elec_sales_total":         { "name": "Electricity Sold Total" },
+      "pv_power":                 { "name": "PV Power" },
+      "pv_energy_daily":          { "name": "PV Energy Daily" },
+      "pv_energy_total":          { "name": "PV Energy Total" },
+      "pv_self_consumption_rate": { "name": "PV Self-Consumption Rate" },
+      "battery_soc":              { "name": "Battery SOC" },
+      "battery_power":            { "name": "Battery Power" },
       "battery_status": {
-        "name": "Battery Status"
+        "name": "Battery Status",
+        "state": {
+          "charging":    "Charging",
+          "discharging": "Discharging",
+          "idle":        "Idle"
+        }
       },
       "battery_mode": {
-        "name": "Battery Operating Mode"
+        "name": "Battery Operating Mode",
+        "state": {
+          "self_consumption": "Self-Consumption",
+          "tou":              "Time of Use",
+          "remote_control":   "Remote Control"
+        }
       },
-      "battery_dispatch_power": {
-        "name": "Battery Dispatch Power"
-      },
-      "battery_charged_daily": {
-        "name": "Battery Charged Daily"
-      },
-      "battery_discharged_daily": {
-        "name": "Battery Discharged Daily"
-      },
-      "battery_charged_total": {
-        "name": "Battery Charged Total"
-      },
-      "battery_discharged_total": {
-        "name": "Battery Discharged Total"
-      },
-      "autonomy_hours": {
-        "name": "Battery Autonomy"
-      },
+      "battery_dispatch_power":   { "name": "Battery Dispatch Power" },
+      "battery_charged_daily":    { "name": "Battery Charged Daily" },
+      "battery_discharged_daily": { "name": "Battery Discharged Daily" },
+      "battery_charged_total":    { "name": "Battery Charged Total" },
+      "battery_discharged_total": { "name": "Battery Discharged Total" },
+      "autonomy_hours":           { "name": "Battery Autonomy" },
       "station_status": {
-        "name": "Station Status"
+        "name": "Station Status",
+        "state": {
+          "normal": "Normal",
+          "fault":  "Fault"
+        }
       },
-      "active_source": {
-        "name": "Active Data Source"
-      },
-      "connection_errors": {
-        "name": "Connection Errors"
-      }
-    },
-    "binary_sensor": {
-      "battery_problem": {
-        "name": "Battery Problem"
-      }
+      "active_source":            { "name": "Active Data Source" },
+      "connection_errors":        { "name": "Connection Errors" }
     },
     "switch": {
-      "remote_control": {
-        "name": "Remote Control"
-      },
-      "grid_charge": {
-        "name": "Grid Charging"
-      },
-      "sell_to_grid": {
-        "name": "Export To Grid"
-      }
+      "remote_control": { "name": "Remote Control" }
     },
     "number": {
-      "forced_target_soc": {
-        "name": "Forced Target SOC"
-      },
-      "forced_duration": {
-        "name": "Forced Duration"
-      },
-      "forced_power": {
-        "name": "Forced Power"
-      },
-      "battery_dispatch_power": {
-        "name": "Dispatch Power"
-      },
-      "end_of_charge_soc": {
-        "name": "Charge Limit SOC"
-      },
-      "end_of_discharge_soc": {
-        "name": "Discharge Limit SOC"
-      },
-      "battery_reserved_soc": {
-        "name": "Backup Reserve SOC"
-      },
-      "grid_charge_max_power": {
-        "name": "Grid Charge Power"
-      },
-      "grid_charge_cutoff_soc": {
-        "name": "Grid Charge Limit SOC"
-      },
-      "sell_to_grid_max_power": {
-        "name": "Export Power"
-      },
-      "sell_to_grid_up_soc": {
-        "name": "Export Above SOC"
-      }
-    },
-    "button": {
-      "reset_gateway": {
-        "name": "Reset Gateway"
-      }
+      "forced_target_soc": { "name": "Forced Target SOC" },
+      "forced_duration":   { "name": "Forced Duration" },
+      "forced_power":      { "name": "Forced Power" },
+      "dispatch_power":    { "name": "Dispatch Power" },
+      "end_of_charge_soc":    { "name": "Charge Limit SOC" },
+      "end_of_discharge_soc": { "name": "Discharge Limit SOC" },
+      "battery_reserved_soc": { "name": "Backup Reserve SOC" }
     },
     "select": {
       "battery_command": {
         "name": "Battery Command",
         "state": {
-          "forced_charge": "Forced charge",
-          "forced_discharge": "Forced discharge",
-          "battery_managed": "Battery managed"
+          "forced_charge":    "Forced Charge",
+          "forced_discharge": "Forced Discharge",
+          "battery_managed":  "Battery Managed"
         }
       },
       "forced_mode_type": {
         "name": "Forced Mode Type",
         "state": {
-          "target_soc": "Target charge",
-          "duration": "Duration",
-          "soc_duration": "Charge and duration"
-        }
-      },
-      "work_mode": {
-        "name": "Self-Managed Mode",
-        "state": {
-          "self_powered": "Self-powered",
-          "time_of_use": "Time of use"
+          "target_soc":       "Target SOC",
+          "duration":         "Duration",
+          "soc_and_duration": "SOC + Duration"
         }
       }
+    },
+    "button": {
+      "reset_gateway": { "name": "Reset Gateway" }
     }
   }
 }

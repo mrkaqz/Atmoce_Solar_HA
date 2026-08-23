@@ -104,42 +104,6 @@ END_OF_CHARGE_SOC_MAX    = 100
 END_OF_DISCHARGE_SOC_MIN = 0
 END_OF_DISCHARGE_SOC_MAX = 30
 
-# ── Standing policy, also from the web portal ────────────────────────────────
-# What the battery does when nobody is commanding it — the counterpart to the
-# Modbus forced commands, which are momentary and need remote control. These
-# settings persist in the portal and survive restarts of anything.
-WEB_FIELD_WORK_MODEL             = "workModel"
-WEB_FIELD_GRID_CHARGE            = "gridCharge"
-WEB_FIELD_GRID_CHARGE_POWER      = "gridChargeMaxPower"
-WEB_FIELD_GRID_CHARGE_CUTOFF_SOC = "storageGridChargeCutoffSoc"
-WEB_FIELD_SELL_TO_GRID           = "storageSellToGridStatus"
-WEB_FIELD_SELL_TO_GRID_POWER     = "storageSellToGridMaxPower"
-WEB_FIELD_SELL_TO_GRID_UP_SOC    = "storageSellToGridUpSOC"
-# Server-imposed ceilings for the two power fields, read-only.
-WEB_FIELD_GRID_CHARGE_POWER_MAX  = "gridChargeMaxPowerLimitUp"
-WEB_FIELD_SELL_TO_GRID_POWER_MAX = "storageSellToGridMaxPowerLimitUp"
-
-KEY_WORK_MODE               = "work_mode"
-KEY_GRID_CHARGE             = "grid_charge"
-KEY_GRID_CHARGE_POWER       = "grid_charge_max_power"
-KEY_GRID_CHARGE_CUTOFF_SOC  = "grid_charge_cutoff_soc"
-KEY_SELL_TO_GRID            = "sell_to_grid"
-KEY_SELL_TO_GRID_POWER      = "sell_to_grid_max_power"
-KEY_SELL_TO_GRID_UP_SOC     = "sell_to_grid_up_soc"
-KEY_GRID_CHARGE_POWER_MAX   = "grid_charge_max_power_limit"
-KEY_SELL_TO_GRID_POWER_MAX  = "sell_to_grid_max_power_limit"
-
-# workModel values. Inferred from a station reading 1 while the Modbus
-# battery_mode register also read 1 (self_consumption); TOU is the only other
-# mode the portal offers. Not seen written down in any Atmoce document.
-WORK_MODE_SELF_POWERED = 1
-WORK_MODE_TOU          = 2
-
-# How often to re-read the portal. Settings can be changed from the ATMOZEN app
-# and nothing tells us when that happens, so it has to be polled — but slowly:
-# this is an undocumented API and the Modbus loop already runs every few seconds.
-WEB_REFRESH_SECONDS = 15 * 60
-
 # ── Forced command option values ─────────────────────────────────────────────
 FORCED_CMD_CHARGE    = 0
 FORCED_CMD_DISCHARGE = 1
@@ -154,7 +118,6 @@ CONF_HOST             = "host"
 CONF_PORT             = "port"
 CONF_SLAVE            = "slave"
 CONF_BATTERY_MODEL    = "battery_model"
-CONF_BATTERY_COUNT    = "battery_count"   # stacked units of the same model
 CONF_CAPACITY_KWH     = "capacity_kwh"
 CONF_CHARGE_KW        = "charge_kw"
 CONF_DISCHARGE_KW     = "discharge_kw"
@@ -164,32 +127,6 @@ CONF_CLOUD_APP_SECRET = "cloud_app_secret"
 CONF_CLOUD_WEB_EMAIL    = "cloud_web_email"     # atmocecloud.com login (for SOC limits)
 CONF_CLOUD_WEB_PASSWORD = "cloud_web_password"
 CONF_RETRY_COUNT      = "modbus_retry_count"
-
-# Stacked batteries of the same model. Capacity adds up unit by unit; the power
-# figures are multiplied too, which assumes the gateway is not the limiting
-# factor. Anyone whose inverter caps total power can enter the real totals with
-# the manual battery option instead.
-DEFAULT_BATTERY_COUNT = 1
-MAX_BATTERY_COUNT     = 16
-
-# The only battery Atmoce actually ships as a unit. MS-14K-U is two of these in
-# one box, so setup asks for a count instead of a model. The catalogue keeps
-# both: entries created before the count existed still carry "MS-14K-U", and
-# that string is the device model shown in Home Assistant.
-UNIT_BATTERY_MODEL = "MS-7K-U"
-
-# Routing flag on the battery step — never stored in the config entry.
-CONF_MANUAL_SPECS = "manual_specs"
-
-# Credentials live in entry.data only. The options flow edits them in place there
-# instead of writing a second copy into entry.options, so a secret is never
-# persisted twice on disk.
-CREDENTIAL_KEYS = (
-    CONF_CLOUD_APP_KEY,
-    CONF_CLOUD_APP_SECRET,
-    CONF_CLOUD_WEB_EMAIL,
-    CONF_CLOUD_WEB_PASSWORD,
-)
 
 # Base host for the private web-portal API (login + storageModel)
 CLOUD_WEB_BASE_URL = "https://www.atmocecloud.com"

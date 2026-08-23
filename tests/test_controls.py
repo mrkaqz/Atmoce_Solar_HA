@@ -5,21 +5,13 @@ import pytest
 
 from custom_components.atmoce.controls import (
     AtmoceDispatchPower,
-    AtmoceEndOfChargeSOC,
     AtmoceForcedCommandSelect,
     AtmoceForcedDuration,
     AtmoceForcedModeSelect,
     AtmoceForcedPower,
-    AtmoceGridChargeCutoffSOC,
-    AtmoceGridChargePower,
-    AtmoceGridChargeSwitch,
     AtmoceRemoteControlSwitch,
     AtmoceResetButton,
-    AtmoceSellToGridPower,
-    AtmoceSellToGridSwitch,
-    AtmoceSellToGridUpSOC,
     AtmoceTargetSOC,
-    AtmoceWorkModeSelect,
 )
 from custom_components.atmoce.const import (
     FORCED_CMD_AUTO,
@@ -28,8 +20,6 @@ from custom_components.atmoce.const import (
     FORCED_MODE_BOTH,
     FORCED_MODE_DURATION,
     FORCED_MODE_SOC,
-    WORK_MODE_SELF_POWERED,
-    WORK_MODE_TOU,
 )
 
 
@@ -52,8 +42,6 @@ def _make_coordinator(data: dict = None, **kwargs):
     coord.async_set_forced_power = AsyncMock()
     coord.async_set_dispatch_power = AsyncMock()
     coord.async_reset_gateway = AsyncMock()
-    coord.stage_forced_param = MagicMock()
-    coord.async_apply_staged_params = AsyncMock()
     for k, v in kwargs.items():
         setattr(coord, k, v)
     return coord
@@ -123,7 +111,7 @@ class TestTargetSOC:
         entity = _make_entity(AtmoceTargetSOC, coord)
         entity._key = "forced_target_soc"
         await entity.async_set_native_value(80.0)
-        coord.stage_forced_param.assert_called_once_with("forced_target_soc", 80.0)
+        coord.async_set_forced_target_soc.assert_awaited_once_with(80)
 
 
 class TestForcedDuration:
@@ -133,7 +121,7 @@ class TestForcedDuration:
         entity = _make_entity(AtmoceForcedDuration, coord)
         entity._key = "forced_duration"
         await entity.async_set_native_value(120.0)
-        coord.stage_forced_param.assert_called_once_with("forced_duration", 120.0)
+        coord.async_set_forced_duration.assert_awaited_once_with(120)
 
 
 class TestForcedPower:
@@ -143,7 +131,7 @@ class TestForcedPower:
         entity = _make_entity(AtmoceForcedPower, coord)
         entity._key = "forced_power"
         await entity.async_set_native_value(3.5)
-        coord.stage_forced_param.assert_called_once_with("forced_power", 3.5)
+        coord.async_set_forced_power.assert_awaited_once_with(3.5)
 
 
 class TestDispatchPower:
@@ -168,216 +156,6 @@ class TestDispatchPower:
         coord.async_set_dispatch_power.assert_awaited_once_with(2500)
 
 
-class TestForcedParamsAreStaged:
-    """Adjusting a forced-mode parameter must not disturb the battery.
-
-    Writing one on the spot would either be discarded in local mode or force a
-    handover to remote control, which takes the battery out of self-consumption
-    or TOU because a number was nudged.
-    """
-
-    @pytest.mark.parametrize(
-        ("entity_cls", "key", "value"),
-        [
-            (AtmoceTargetSOC, "forced_target_soc", 80),
-            (AtmoceForcedDuration, "forced_duration", 60),
-            (AtmoceForcedPower, "forced_power", 3.5),
-        ],
-    )
-    @pytest.mark.asyncio
-    async def test_setting_stages_and_writes_nothing(self, entity_cls, key, value):
-        coord = _make_coordinator({key: 0, "comm_control_mode": 0})
-        entity = _make_entity(entity_cls, coord)
-        entity._key = key
-
-        await entity.async_set_native_value(value)
-
-        coord.stage_forced_param.assert_called_once_with(key, value)
-        coord.async_set_remote_control.assert_not_awaited()
-        coord.async_set_forced_target_soc.assert_not_awaited()
-        coord.async_set_forced_duration.assert_not_awaited()
-        coord.async_set_forced_power.assert_not_awaited()
-
-    @pytest.mark.asyncio
-    async def test_forcing_applies_the_staged_values_before_the_command(self):
-        coord = _make_coordinator({"forced_cmd": FORCED_CMD_AUTO})
-        entity = _make_entity(AtmoceForcedCommandSelect, coord)
-
-        calls = []
-        coord.async_set_remote_control = AsyncMock(
-            side_effect=lambda v: calls.append("remote")
-        )
-        coord.async_apply_staged_params = AsyncMock(
-            side_effect=lambda: calls.append("params")
-        )
-        coord.async_set_forced_command = AsyncMock(
-            side_effect=lambda v: calls.append("cmd")
-        )
-
-        await entity.async_select_option("forced_charge")
-
-        # Control, then the parameters the command reads, then the command.
-        assert calls == ["remote", "params", "cmd"]
-
-    @pytest.mark.asyncio
-    async def test_battery_managed_applies_nothing(self):
-        """Releasing control must not push staged parameters on the way out."""
-        coord = _make_coordinator({"forced_cmd": FORCED_CMD_CHARGE})
-        entity = _make_entity(AtmoceForcedCommandSelect, coord)
-
-        await entity.async_select_option("battery_managed")
-
-        coord.async_apply_staged_params.assert_not_awaited()
-
-
-class TestDispatchPower:
-    """A direct setpoint the battery only follows under remote control."""
-
-    @pytest.mark.asyncio
-    async def test_unavailable_while_the_battery_self_manages(self):
-        coord = _make_coordinator({"battery_dispatch_power": 0, "comm_control_mode": 0})
-        entity = _make_entity(AtmoceDispatchPower, coord)
-        entity._key = "battery_dispatch_power"
-
-        assert entity.available is False
-
-    @pytest.mark.asyncio
-    async def test_available_and_written_through_under_remote_control(self):
-        coord = _make_coordinator({"battery_dispatch_power": 0, "comm_control_mode": 1})
-        entity = _make_entity(AtmoceDispatchPower, coord)
-        entity._key = "battery_dispatch_power"
-
-        assert entity.available is True
-        await entity.async_set_native_value(2.0)
-        coord.async_set_dispatch_power.assert_awaited_once_with(2000)
-        coord.async_set_remote_control.assert_not_awaited()
-
-
-class TestPortalPolicy:
-    """The standing policy: what the battery does when nobody commands it."""
-
-    def _coord(self, data):
-        coord = _make_coordinator(data)
-        coord.async_set_web_setting = AsyncMock()
-        coord.soc_control_available = True
-        return coord
-
-    def test_work_mode_reads_back(self):
-        coord = self._coord({"work_mode": WORK_MODE_TOU})
-        entity = _make_entity(AtmoceWorkModeSelect, coord)
-        assert entity.current_option == "time_of_use"
-
-    def test_work_mode_unknown_value_is_none(self):
-        """The mapping is inferred, so an unexpected value must not crash."""
-        coord = self._coord({"work_mode": 7})
-        entity = _make_entity(AtmoceWorkModeSelect, coord)
-        assert entity.current_option is None
-
-    @pytest.mark.asyncio
-    async def test_selecting_a_mode_writes_the_number(self):
-        coord = self._coord({"work_mode": WORK_MODE_SELF_POWERED})
-        entity = _make_entity(AtmoceWorkModeSelect, coord)
-        await entity.async_select_option("time_of_use")
-        coord.async_set_web_setting.assert_awaited_once_with("work_mode", WORK_MODE_TOU)
-
-    @pytest.mark.asyncio
-    async def test_grid_charge_switch_sends_real_booleans(self):
-        """The portal returns booleans for these; 0/1 would change the type."""
-        coord = self._coord({"grid_charge": False})
-        entity = _make_entity(AtmoceGridChargeSwitch, coord)
-
-        assert entity.is_on is False
-        await entity.async_turn_on()
-        coord.async_set_web_setting.assert_awaited_once_with("grid_charge", True)
-
-    @pytest.mark.asyncio
-    async def test_export_switch_sends_real_booleans(self):
-        coord = self._coord({"sell_to_grid": True})
-        entity = _make_entity(AtmoceSellToGridSwitch, coord)
-
-        assert entity.is_on is True
-        await entity.async_turn_off()
-        coord.async_set_web_setting.assert_awaited_once_with("sell_to_grid", False)
-
-    def test_bounds_are_unavailable_while_their_toggle_is_off(self):
-        coord = self._coord({"grid_charge": False, "sell_to_grid": False})
-
-        for cls, key in (
-            (AtmoceGridChargePower, "grid_charge_max_power"),
-            (AtmoceGridChargeCutoffSOC, "grid_charge_cutoff_soc"),
-            (AtmoceSellToGridPower, "sell_to_grid_max_power"),
-            (AtmoceSellToGridUpSOC, "sell_to_grid_up_soc"),
-        ):
-            entity = _make_entity(cls, coord)
-            entity._key = key
-            assert entity.available is False, cls.__name__
-
-    def test_bounds_become_available_with_their_toggle(self):
-        coord = self._coord({"grid_charge": True, "grid_charge_max_power": 1000.0})
-        entity = _make_entity(AtmoceGridChargePower, coord)
-        entity._key = "grid_charge_max_power"
-        assert entity.available is True
-
-    def test_power_ceiling_falls_back_to_the_hardware(self):
-        """The portal reports 1000000 W, far beyond anything installed."""
-        coord = self._coord({
-            "grid_charge": True,
-            "grid_charge_max_power": 1000.0,
-            "grid_charge_max_power_limit": 1000000.0,
-        })
-        entity = _make_entity(AtmoceGridChargePower, coord)
-        entity._key = "grid_charge_max_power"
-        # max_charge_kw is 3.75 in the fixture
-        assert entity.native_max_value == 3750
-
-    @pytest.mark.asyncio
-    async def test_power_is_written_as_a_float(self):
-        coord = self._coord({"grid_charge": True, "grid_charge_max_power": 1000.0})
-        entity = _make_entity(AtmoceGridChargePower, coord)
-        entity._key = "grid_charge_max_power"
-
-        await entity.async_set_native_value(1500)
-
-        coord.async_set_web_setting.assert_awaited_once_with(
-            "grid_charge_max_power", 1500.0
-        )
-
-    @pytest.mark.asyncio
-    async def test_soc_bound_is_written_as_an_int(self):
-        coord = self._coord({"grid_charge": True, "grid_charge_cutoff_soc": 100})
-        entity = _make_entity(AtmoceGridChargeCutoffSOC, coord)
-        entity._key = "grid_charge_cutoff_soc"
-
-        await entity.async_set_native_value(80.0)
-
-        coord.async_set_web_setting.assert_awaited_once_with(
-            "grid_charge_cutoff_soc", 80
-        )
-
-    def test_everything_hides_without_a_portal_login(self):
-        coord = self._coord({"grid_charge": True, "work_mode": 1})
-        coord.soc_control_available = False
-
-        assert _make_entity(AtmoceWorkModeSelect, coord).available is False
-        assert _make_entity(AtmoceGridChargeSwitch, coord).available is False
-
-
-class TestCloudLimitsAreSeparate:
-    @pytest.mark.asyncio
-    async def test_cloud_soc_limits_do_not_touch_remote_control(self):
-        """These go to the web portal — grabbing the gateway would be a no-op
-        write with a real side effect on how the battery behaves."""
-        coord = _make_coordinator({"end_of_charge_soc": 90})
-        coord.async_set_web_soc_limit = AsyncMock()
-        entity = _make_entity(AtmoceEndOfChargeSOC, coord)
-        entity._key = "end_of_charge_soc"
-
-        await entity.async_set_native_value(95)
-
-        coord.async_set_web_soc_limit.assert_awaited_once_with("end_of_charge_soc", 95)
-        coord.async_set_remote_control.assert_not_awaited()
-
-
 # ── Select entities ───────────────────────────────────────────────────────────
 
 class TestForcedCommandSelect:
@@ -399,33 +177,13 @@ class TestForcedCommandSelect:
         assert self._entity(None).current_option is None
 
     @pytest.mark.asyncio
-    async def test_select_charge_takes_remote_control_first(self):
-        """A forced command in local mode is silently ignored by the gateway."""
+    async def test_select_charge(self):
         coord = _make_coordinator({"forced_cmd": FORCED_CMD_AUTO})
         entity = _make_entity(AtmoceForcedCommandSelect, coord)
-
-        calls = []
-        coord.async_set_remote_control = AsyncMock(
-            side_effect=lambda v: calls.append(("remote", v))
-        )
-        coord.async_set_forced_command = AsyncMock(
-            side_effect=lambda v: calls.append(("cmd", v))
-        )
-
         await entity.async_select_option("forced_charge")
-
-        # Order matters: the order is discarded if it arrives while still local.
-        assert calls == [("remote", True), ("cmd", FORCED_CMD_CHARGE)]
-
-    @pytest.mark.asyncio
-    async def test_select_discharge_takes_remote_control_first(self):
-        coord = _make_coordinator({"forced_cmd": FORCED_CMD_AUTO})
-        entity = _make_entity(AtmoceForcedCommandSelect, coord)
-
-        await entity.async_select_option("forced_discharge")
-
-        coord.async_set_remote_control.assert_awaited_once_with(True)
-        coord.async_set_forced_command.assert_awaited_once_with(FORCED_CMD_DISCHARGE)
+        coord.async_set_forced_command.assert_awaited_once_with(FORCED_CMD_CHARGE)
+        # Only "battery_managed" touches remote control
+        coord.async_set_remote_control.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_select_auto_also_disables_remote(self):
@@ -434,24 +192,6 @@ class TestForcedCommandSelect:
         await entity.async_select_option("battery_managed")
         coord.async_set_forced_command.assert_awaited_once_with(FORCED_CMD_AUTO)
         coord.async_set_remote_control.assert_awaited_once_with(False)
-
-    @pytest.mark.asyncio
-    async def test_auto_exits_forced_mode_before_releasing_control(self):
-        """Releasing remote control first would strand the forced command."""
-        coord = _make_coordinator({"forced_cmd": FORCED_CMD_CHARGE})
-        entity = _make_entity(AtmoceForcedCommandSelect, coord)
-
-        calls = []
-        coord.async_set_remote_control = AsyncMock(
-            side_effect=lambda v: calls.append(("remote", v))
-        )
-        coord.async_set_forced_command = AsyncMock(
-            side_effect=lambda v: calls.append(("cmd", v))
-        )
-
-        await entity.async_select_option("battery_managed")
-
-        assert calls == [("cmd", FORCED_CMD_AUTO), ("remote", False)]
 
 
 class TestForcedModeSelect:
@@ -467,7 +207,7 @@ class TestForcedModeSelect:
         assert self._entity(FORCED_MODE_DURATION).current_option == "duration"
 
     def test_current_option_both(self):
-        assert self._entity(FORCED_MODE_BOTH).current_option == "soc_duration"
+        assert self._entity(FORCED_MODE_BOTH).current_option == "soc_and_duration"
 
     @pytest.mark.asyncio
     async def test_select_duration(self):
