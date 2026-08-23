@@ -32,7 +32,7 @@ Fully tested and working with the **Atmoce MS-7K-U** (7 kWh LFP battery). Should
 ## Installation via HACS
 
 1. In Home Assistant go to **HACS → Integrations → ⋮ → Custom repositories**.
-2. Add `https://github.com/pacorola/Atmoce_battery_HA` as an **Integration**.
+2. Add `https://github.com/mrkaqz/Atmoce_Solar_HA` as an **Integration**.
 3. Search for **Atmoce Battery** and install.
 4. Restart Home Assistant.
 
