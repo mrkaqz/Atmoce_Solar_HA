@@ -6,16 +6,12 @@ import logging
 from datetime import timedelta
 from typing import Any
 
-import aiohttp
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
-from pymodbus.exceptions import ModbusException
 
-from .cloud_client import AtmoceCloudClient, AtmoceCloudError
 from .const import (
-    CONF_BATTERY_COUNT,
     CONF_BATTERY_MODEL,
     CONF_CAPACITY_KWH,
     CONF_CHARGE_KW,
@@ -34,53 +30,18 @@ from .const import (
     KEY_BATTERY_RESERVED_SOC,
     KEY_END_OF_CHARGE_SOC,
     KEY_END_OF_DISCHARGE_SOC,
-    KEY_GRID_CHARGE,
-    KEY_GRID_CHARGE_CUTOFF_SOC,
-    KEY_GRID_CHARGE_POWER,
-    KEY_GRID_CHARGE_POWER_MAX,
-    KEY_SELL_TO_GRID,
-    KEY_SELL_TO_GRID_POWER,
-    KEY_SELL_TO_GRID_POWER_MAX,
-    KEY_SELL_TO_GRID_UP_SOC,
-    KEY_WORK_MODE,
     MODBUS_RETRY_COUNT,
     SOURCE_CLOUD,
     SOURCE_MODBUS,
     WEB_FIELD_BACKUP_SOC,
     WEB_FIELD_CHARGE_CUTOFF_SOC,
     WEB_FIELD_DISCHARGE_CUTOFF_SOC,
-    WEB_FIELD_GRID_CHARGE,
-    WEB_FIELD_GRID_CHARGE_CUTOFF_SOC,
-    WEB_FIELD_GRID_CHARGE_POWER,
-    WEB_FIELD_GRID_CHARGE_POWER_MAX,
-    WEB_FIELD_SELL_TO_GRID,
-    WEB_FIELD_SELL_TO_GRID_POWER,
-    WEB_FIELD_SELL_TO_GRID_POWER_MAX,
-    WEB_FIELD_SELL_TO_GRID_UP_SOC,
-    WEB_FIELD_WORK_MODEL,
-    WEB_REFRESH_SECONDS,
 )
+from pymodbus.exceptions import ModbusException
+
 from .modbus_client import AtmoceModbusClient
 
-# Everything that can go wrong reaching the Cloud Open API. The fallback is
-# best-effort, so these degrade to UpdateFailed rather than propagating.
-CLOUD_FETCH_ERRORS = (
-    AtmoceCloudError,
-    aiohttp.ClientError,
-    ConnectionError,
-    OSError,
-    asyncio.TimeoutError,
-)
-
 _LOGGER = logging.getLogger(__name__)
-
-# How each staged forced-mode parameter reaches the gateway, keyed by the same
-# data key the number entities read back.
-_STAGED_WRITERS = {
-    "forced_target_soc": lambda c, v: c.async_set_forced_target_soc(int(v)),
-    "forced_duration": lambda c, v: c.async_set_forced_duration(int(v)),
-    "forced_power": lambda c, v: c.async_set_forced_power(round(v, 2)),
-}
 
 # Rolling window for autonomy calculation (last N data points ≈ last 2h at 10s)
 _CONSUMPTION_WINDOW = 720
@@ -92,20 +53,6 @@ _SOC_WEB_FIELDS: dict[str, str] = {
     KEY_END_OF_DISCHARGE_SOC: WEB_FIELD_DISCHARGE_CUTOFF_SOC,
     KEY_BATTERY_RESERVED_SOC: WEB_FIELD_BACKUP_SOC,
 }
-
-# The rest of the portal-backed settings: the standing policy and its two
-# opt-in behaviours, each with a power cap and an SOC bound.
-_POLICY_WEB_FIELDS: dict[str, str] = {
-    KEY_WORK_MODE:              WEB_FIELD_WORK_MODEL,
-    KEY_GRID_CHARGE:            WEB_FIELD_GRID_CHARGE,
-    KEY_GRID_CHARGE_POWER:      WEB_FIELD_GRID_CHARGE_POWER,
-    KEY_GRID_CHARGE_CUTOFF_SOC: WEB_FIELD_GRID_CHARGE_CUTOFF_SOC,
-    KEY_SELL_TO_GRID:           WEB_FIELD_SELL_TO_GRID,
-    KEY_SELL_TO_GRID_POWER:     WEB_FIELD_SELL_TO_GRID_POWER,
-    KEY_SELL_TO_GRID_UP_SOC:    WEB_FIELD_SELL_TO_GRID_UP_SOC,
-}
-
-_WEB_FIELDS: dict[str, str] = {**_SOC_WEB_FIELDS, **_POLICY_WEB_FIELDS}
 
 
 class AtmoceCoordinator(DataUpdateCoordinator):
@@ -125,7 +72,6 @@ class AtmoceCoordinator(DataUpdateCoordinator):
 
         # Battery specs (from catalogue or manual)
         self.battery_model: str = cfg.get(CONF_BATTERY_MODEL, "manual")
-        self.battery_count: int = cfg.get(CONF_BATTERY_COUNT, 1)
         self.capacity_kwh: float = cfg.get(CONF_CAPACITY_KWH, 7.0)
         self.max_charge_kw: float = cfg.get(CONF_CHARGE_KW, 3.75)
         self.max_discharge_kw: float = cfg.get(CONF_DISCHARGE_KW, 4.5)
@@ -152,16 +98,7 @@ class AtmoceCoordinator(DataUpdateCoordinator):
         self._web_client: Any = None     # web-portal private API (SOC limits)
         self._station_id: int | None = None
         # SOC limits, kept across Modbus polls (Modbus can't provide them)
-        self._web_params: dict[str, Any] = {}
-        # Last raw storageModel object read from the portal, for diagnostics
-        self._web_model: dict[str, Any] = {}
-        # When the portal was last read, and the refresh in flight if any
-        self._web_last_read: float | None = None
-        self._web_refresh_task: asyncio.Task | None = None
-        # Forced-mode parameters held in Home Assistant until a forced command
-        # applies them. See stage_forced_param for why they are not written
-        # straight away.
-        self._staged_params: dict[str, float] = {}
+        self._cloud_params: dict[str, Any] = {}
 
         # State tracking
         self._modbus_failures: int = 0
@@ -220,7 +157,7 @@ class AtmoceCoordinator(DataUpdateCoordinator):
                 raw = await self._fetch_cloud()
                 self._active_source = SOURCE_CLOUD
                 _LOGGER.info("Using Cloud API as data source (Modbus unavailable)")
-            except CLOUD_FETCH_ERRORS as exc:
+            except (ConnectionError, OSError, asyncio.TimeoutError) as exc:
                 _LOGGER.error("Cloud fallback also failed: %s", exc)
 
         if raw is None:
@@ -231,44 +168,10 @@ class AtmoceCoordinator(DataUpdateCoordinator):
         raw["connection_errors"] = self._connection_errors
         raw = self._compute_derived(raw)
 
-        # Re-inject the web-portal SOC limits (Modbus polls never carry these keys).
-        raw.update(self._web_params)
-
-        # Staged parameters have not reached the gateway yet, so the poll would
-        # otherwise overwrite what the owner just typed with the old register.
-        raw.update(self._staged_params)
-
-        self._schedule_web_refresh()
+        # Re-inject Cloud-only SOC limits (Modbus polls never carry these keys).
+        raw.update(self._cloud_params)
 
         return raw
-
-    def _schedule_web_refresh(self) -> None:
-        """Re-read the portal every WEB_REFRESH_SECONDS, off the polling path.
-
-        The portal settings can be changed from the ATMOZEN app or the website
-        and nothing notifies us, so without this Home Assistant would keep
-        showing whatever it read at startup. Fired as a background task: a slow
-        HTTP round trip has no business blocking a Modbus poll, and a failure
-        there is already logged and swallowed.
-        """
-        if not self.soc_control_available:
-            return
-        if self._web_refresh_task is not None and not self._web_refresh_task.done():
-            return
-
-        now = self.hass.loop.time()
-        if (
-            self._web_last_read is not None
-            and now - self._web_last_read < WEB_REFRESH_SECONDS
-        ):
-            return
-
-        # Stamped before the read, not after, so a failing portal is retried on
-        # the same slow cadence rather than on every poll.
-        self._web_last_read = now
-        self._web_refresh_task = self.hass.async_create_task(
-            self.async_load_web_settings()
-        )
 
     # ── Modbus fetch ──────────────────────────────────────────────────────────
     async def _fetch_modbus(self) -> dict[str, Any]:
@@ -291,6 +194,9 @@ class AtmoceCoordinator(DataUpdateCoordinator):
     def _get_cloud_client(self) -> Any:
         """Return a persistent Cloud client, creating it on first use."""
         if self._cloud_client is None:
+            # Lazy import to avoid the dependency when Cloud is disabled
+            from .cloud_client import AtmoceCloudClient  # noqa: PLC0415
+
             self._cloud_client = AtmoceCloudClient(
                 self._cloud_app_key, self._cloud_app_secret
             )
@@ -340,37 +246,6 @@ class AtmoceCoordinator(DataUpdateCoordinator):
 
         return data
 
-    # ── Forced-mode parameters ────────────────────────────────────────────────
-    def stage_forced_param(self, key: str, value: float) -> None:
-        """Hold a forced-mode parameter until a forced command is issued.
-
-        These three registers only mean anything to a forced charge or
-        discharge, and the gateway discards writes while in local mode. Writing
-        one immediately would therefore either be lost, or force a handover to
-        remote control — which drops the battery out of self-consumption or TOU
-        for what the owner meant as a settings change. Staging keeps the value
-        visible in Home Assistant and costs the battery nothing.
-        """
-        self._staged_params[key] = value
-        if self.data is not None:
-            self.async_set_updated_data({**self.data, **self._staged_params})
-
-    @property
-    def web_model(self) -> dict[str, Any]:
-        """The last storageModel read from the portal, raw and unfiltered."""
-        return dict(self._web_model)
-
-    @property
-    def staged_params(self) -> dict[str, float]:
-        """Parameters typed in Home Assistant but not yet on the gateway."""
-        return dict(self._staged_params)
-
-    async def async_apply_staged_params(self) -> None:
-        """Write the staged parameters. The caller must hold remote control."""
-        for key, value in list(self._staged_params.items()):
-            await _STAGED_WRITERS[key](self, value)
-        self._staged_params.clear()
-
     # ── Control proxy methods (delegate to Modbus) ────────────────────────────
     async def async_set_remote_control(self, enabled: bool) -> None:
         await self._ensure_modbus()
@@ -412,7 +287,7 @@ class AtmoceCoordinator(DataUpdateCoordinator):
     def _get_web_client(self) -> Any:
         """Return a persistent web-portal client, creating it on first use."""
         if self._web_client is None:
-            from .web_client import AtmoceWebClient
+            from .web_client import AtmoceWebClient  # noqa: PLC0415
 
             self._web_client = AtmoceWebClient(self._web_email, self._web_password)
         return self._web_client
@@ -424,7 +299,7 @@ class AtmoceCoordinator(DataUpdateCoordinator):
             )
         return self._station_id
 
-    async def async_load_web_settings(self) -> None:
+    async def async_load_cloud_soc_limits(self) -> None:
         """Read the battery SOC limits from the web portal and cache them.
 
         Best-effort: called once at setup (and after a write). Failures are logged
@@ -435,75 +310,43 @@ class AtmoceCoordinator(DataUpdateCoordinator):
         try:
             station_id = await self._async_station_id()
             model = await self._get_web_client().async_read_model(station_id)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 — best-effort background load
             _LOGGER.warning("Could not read battery SOC limits: %s", exc, exc_info=True)
             return
 
-        # Keep the whole object, not just the three fields read below. It also
-        # carries the working mode and the grid charge / export settings, and
-        # changeModel echoes fields back, so knowing what is in there is how we
-        # tell a setting from something we would be wiping. Surfaced through
-        # diagnostics.
-        self._web_model = dict(model)
-
-        for key, field in _WEB_FIELDS.items():
+        for key, field in _SOC_WEB_FIELDS.items():
             raw = model.get(field)
-            if raw is None or raw == "":
-                continue
-            if isinstance(raw, bool):
-                # The two opt-in behaviours come back as real booleans; coercing
-                # them to 0/1 would lose the switch semantics.
-                self._web_params[key] = raw
-                continue
-            try:
-                self._web_params[key] = int(float(raw))
-            except (TypeError, ValueError):
-                self._web_params[key] = raw
-
-        # Ceilings the server imposes on the two power fields, so the numbers can
-        # bound themselves instead of guessing.
-        for key, field in (
-            (KEY_GRID_CHARGE_POWER_MAX, WEB_FIELD_GRID_CHARGE_POWER_MAX),
-            (KEY_SELL_TO_GRID_POWER_MAX, WEB_FIELD_SELL_TO_GRID_POWER_MAX),
-        ):
-            raw = model.get(field)
-            if raw is not None:
+            if raw is not None and raw != "":
                 try:
-                    self._web_params[key] = float(raw)
+                    self._cloud_params[key] = int(float(raw))
                 except (TypeError, ValueError):
-                    pass
+                    self._cloud_params[key] = raw
 
-        _LOGGER.debug("Loaded portal settings: %s", self._web_params)
+        _LOGGER.debug("Loaded battery SOC limits: %s", self._cloud_params)
 
         # Push the cached limits to entities without triggering a Modbus poll.
         if self.data is not None:
-            self.async_set_updated_data({**self.data, **self._web_params})
+            self.async_set_updated_data({**self.data, **self._cloud_params})
 
-    async def async_set_web_soc_limit(self, key: str, value: int) -> None:
-        """Write a battery SOC limit via the web portal (read-modify-write)."""
-        await self.async_set_web_setting(key, int(value))
-
-    async def async_set_web_setting(self, key: str, value: Any) -> None:
-        """Write any portal-backed setting (read-modify-write).
+    async def async_set_cloud_soc_limit(self, key: str, value: int) -> None:
+        """Write a battery SOC limit via the web portal (read-modify-write).
 
         Requires the web-portal login (email + password). Updates the cached value
         optimistically on success so the entity reflects the change immediately.
-        The value is passed through as given: the portal expects real booleans
-        for the two opt-in behaviours and numbers for everything else.
         """
         if not self.soc_control_available:
             raise HomeAssistantError(
-                "This setting needs your atmocecloud.com login (email + password) "
+                "This setting needs your Atmoce Cloud login (email + password) "
                 "configured in the integration options (Configure)."
             )
-        field = _WEB_FIELDS[key]
+        field = _SOC_WEB_FIELDS[key]
         try:
             station_id = await self._async_station_id()
-            await self._get_web_client().async_change_model(station_id, {field: value})
-        except Exception as exc:
-            raise HomeAssistantError(f"Portal write failed for {key}: {exc}") from exc
+            await self._get_web_client().async_change_model(station_id, {field: int(value)})
+        except Exception as exc:  # noqa: BLE001 — surfaced to the user below
+            raise HomeAssistantError(f"Cloud write failed for {key}: {exc}") from exc
 
         # Optimistic update; the next load reconciles with the portal.
-        self._web_params[key] = value
+        self._cloud_params[key] = int(value)
         if self.data is not None:
-            self.async_set_updated_data({**self.data, **self._web_params})
+            self.async_set_updated_data({**self.data, **self._cloud_params})

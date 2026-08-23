@@ -2,8 +2,8 @@
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-
 from .const import DOMAIN
+from .coordinator import AtmoceCoordinator
 from .controls import (
     AtmoceBatteryReservedSOC,
     AtmoceDispatchPower,
@@ -11,13 +11,8 @@ from .controls import (
     AtmoceEndOfDischargeSOC,
     AtmoceForcedDuration,
     AtmoceForcedPower,
-    AtmoceGridChargeCutoffSOC,
-    AtmoceGridChargePower,
-    AtmoceSellToGridPower,
-    AtmoceSellToGridUpSOC,
     AtmoceTargetSOC,
 )
-from .coordinator import AtmoceCoordinator
 
 
 async def async_setup_entry(
@@ -29,13 +24,8 @@ async def async_setup_entry(
         AtmoceForcedDuration(coordinator),
         AtmoceForcedPower(coordinator),
         AtmoceDispatchPower(coordinator),
-        # Web-portal SOC limits (charge / discharge / backup reserve)
+        # Cloud-only SOC limits (charge / discharge / backup reserve)
         AtmoceEndOfChargeSOC(coordinator),
         AtmoceEndOfDischargeSOC(coordinator),
         AtmoceBatteryReservedSOC(coordinator),
-        # Bounds for the two opt-in behaviours, each nested under its switch
-        AtmoceGridChargePower(coordinator),
-        AtmoceGridChargeCutoffSOC(coordinator),
-        AtmoceSellToGridPower(coordinator),
-        AtmoceSellToGridUpSOC(coordinator),
     ])

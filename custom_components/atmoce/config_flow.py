@@ -5,16 +5,17 @@ import logging
 from typing import Any
 
 import voluptuous as vol
+from pymodbus.exceptions import ModbusException
+
+
+from homeassistant.helpers import selector
 from homeassistant import config_entries
 from homeassistant.config_entries import ConfigFlowResult
 from homeassistant.const import CONF_HOST, CONF_PORT
 from homeassistant.core import callback
-from homeassistant.helpers import selector
-from pymodbus.exceptions import ModbusException
 
 from .const import (
     BATTERY_MODELS,
-    CONF_BATTERY_COUNT,
     CONF_BATTERY_MODEL,
     CONF_CAPACITY_KWH,
     CONF_CHARGE_KW,
@@ -24,17 +25,12 @@ from .const import (
     CONF_CLOUD_WEB_EMAIL,
     CONF_CLOUD_WEB_PASSWORD,
     CONF_DISCHARGE_KW,
-    CONF_MANUAL_SPECS,
     CONF_RETRY_COUNT,
     CONF_SLAVE,
-    CREDENTIAL_KEYS,
-    DEFAULT_BATTERY_COUNT,
     DEFAULT_PORT,
     DEFAULT_SLAVE,
     DOMAIN,
-    MAX_BATTERY_COUNT,
     MODBUS_RETRY_COUNT,
-    UNIT_BATTERY_MODEL,
 )
 from .modbus_client import AtmoceModbusClient
 
@@ -64,27 +60,12 @@ def _gateway_schema(
         }
     )
 
-# ── Step 2: how many batteries ───────────────────────────────────────────────
-# A plain int with a Range renders as a slider, which is a poor fit for "how
-# many batteries do you own" — a typed box is. NumberSelector hands back a
-# float, so coerce it: the count is stored in the config entry and read back as
-# a unit multiplier.
-_COUNT_SELECTOR = vol.All(
-    selector.NumberSelector(
-        selector.NumberSelectorConfig(
-            min=1,
-            max=MAX_BATTERY_COUNT,
-            step=1,
-            mode=selector.NumberSelectorMode.BOX,
-        )
-    ),
-    vol.Coerce(int),
-)
-
+# ── Step 2: battery model ────────────────────────────────────────────────────
 STEP_BATTERY_SCHEMA = vol.Schema(
     {
-        vol.Required(CONF_BATTERY_COUNT, default=DEFAULT_BATTERY_COUNT): _COUNT_SELECTOR,
-        vol.Optional(CONF_MANUAL_SPECS, default=False): bool,
+        vol.Required(CONF_BATTERY_MODEL, default="MS-7K-U"): vol.In(
+            {k: v["label"] for k, v in BATTERY_MODELS.items()}
+        ),
     }
 )
 
@@ -108,24 +89,14 @@ _PASSWORD_SELECTOR = selector.TextSelector(
     selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
 )
 
-# The owner's own atmocecloud.com login — all that the battery SOC limits need.
 STEP_CLOUD_SCHEMA = vol.Schema(
-    {
-        vol.Optional(CONF_CLOUD_WEB_EMAIL, default=""): str,
-        vol.Optional(CONF_CLOUD_WEB_PASSWORD, default=""): _PASSWORD_SELECTOR,
-    }
-)
-
-# ── Step 4: monitoring fallback (rarely needed) ──────────────────────────────
-# Kept apart from the login above because it is a different feature backed by a
-# different API: the partner Open API, whose app_key/app_secret are issued by
-# Atmoce support to installers and do not ship with the hardware. Owners who
-# only want the battery limits should never have to look at these fields.
-STEP_FALLBACK_SCHEMA = vol.Schema(
     {
         vol.Required(CONF_CLOUD_ENABLED, default=False): bool,
         vol.Optional(CONF_CLOUD_APP_KEY, default=""): str,
-        vol.Optional(CONF_CLOUD_APP_SECRET, default=""): _PASSWORD_SELECTOR,
+        vol.Optional(CONF_CLOUD_APP_SECRET, default=""): str,
+        # Web-portal login (email + password) — enables the battery SOC limits
+        vol.Optional(CONF_CLOUD_WEB_EMAIL, default=""): str,
+        vol.Optional(CONF_CLOUD_WEB_PASSWORD, default=""): _PASSWORD_SELECTOR,
         vol.Optional(CONF_RETRY_COUNT, default=MODBUS_RETRY_COUNT): vol.All(
             int, vol.Range(min=1, max=20)
         ),
@@ -133,53 +104,10 @@ STEP_FALLBACK_SCHEMA = vol.Schema(
 )
 
 
-def _specs_for(count: int, stored_model: str | None = None) -> dict[str, Any]:
-    """Return the config keys for `count` stacked MS-7K-U units.
-
-    Capacity and power scale with the number of units. Rounded because floats
-    like 3.75 * 3 land on values such as 11.249999999999998.
-
-    `stored_model` keeps an existing entry's label when it still describes the
-    same stack — an MS-14K-U left at two units stays an MS-14K-U, so the device
-    is not renamed in Home Assistant behind the owner's back. Once the numbers
-    no longer match the label, the stack is expressed in units instead.
-    """
-    unit = BATTERY_MODELS[UNIT_BATTERY_MODEL]
-    capacity = round(unit["capacity_kwh"] * count, 2)
-
-    legacy = BATTERY_MODELS.get(stored_model or "", {})
-    keeps_label = legacy.get("capacity_kwh") == capacity
-
-    return {
-        CONF_BATTERY_MODEL: stored_model if keeps_label else UNIT_BATTERY_MODEL,
-        CONF_BATTERY_COUNT: count,
-        CONF_CAPACITY_KWH: capacity,
-        CONF_CHARGE_KW: round(unit["charge_kw"] * count, 2),
-        CONF_DISCHARGE_KW: round(unit["discharge_kw"] * count, 2),
-    }
-
-
-def _stored_count(entry_data: dict[str, Any]) -> int:
-    """Best guess at how many units an existing entry represents.
-
-    Entries created before the count existed have no such key, so derive it
-    from the stored capacity: an MS-14K-U comes out as the two units it is.
-    """
-    if (count := entry_data.get(CONF_BATTERY_COUNT)) is not None:
-        return max(1, min(MAX_BATTERY_COUNT, int(count)))
-
-    capacity = entry_data.get(CONF_CAPACITY_KWH)
-    unit_capacity = BATTERY_MODELS[UNIT_BATTERY_MODEL]["capacity_kwh"]
-    if capacity:
-        return max(1, min(MAX_BATTERY_COUNT, round(capacity / unit_capacity)))
-
-    return DEFAULT_BATTERY_COUNT
-
-
 class AtmoceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
     """Handle the Atmoce config flow."""
 
-    VERSION = 2
+    VERSION = 1
 
     def __init__(self) -> None:
         self._data: dict[str, Any] = {}
@@ -219,17 +147,19 @@ class AtmoceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
-    # ── Step 2: how many batteries ───────────────────────────────────────────
+    # ── Step 2: battery model ────────────────────────────────────────────────
     async def async_step_battery(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         if user_input is not None:
-            if user_input.get(CONF_MANUAL_SPECS):
-                self._data[CONF_BATTERY_MODEL] = "manual"
+            self._data[CONF_BATTERY_MODEL] = user_input[CONF_BATTERY_MODEL]
+            if user_input[CONF_BATTERY_MODEL] == "manual":
                 return await self.async_step_manual_battery()
-            self._data.update(
-                _specs_for(user_input.get(CONF_BATTERY_COUNT, DEFAULT_BATTERY_COUNT))
-            )
+            # Pre-fill specs from catalogue
+            model = BATTERY_MODELS[user_input[CONF_BATTERY_MODEL]]
+            self._data[CONF_CAPACITY_KWH] = model["capacity_kwh"]
+            self._data[CONF_CHARGE_KW] = model["charge_kw"]
+            self._data[CONF_DISCHARGE_KW] = model["discharge_kw"]
             return await self.async_step_cloud()
 
         return self.async_show_form(
@@ -250,21 +180,8 @@ class AtmoceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
             data_schema=STEP_MANUAL_BATTERY_SCHEMA,
         )
 
-    # ── Step 3: atmocecloud.com login (optional) ─────────────────────────────
+    # ── Step 3: cloud (optional) ─────────────────────────────────────────────
     async def async_step_cloud(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        if user_input is not None:
-            self._data.update(user_input)
-            return await self.async_step_fallback()
-
-        return self.async_show_form(
-            step_id="cloud",
-            data_schema=STEP_CLOUD_SCHEMA,
-        )
-
-    # ── Step 4: monitoring fallback (optional) ───────────────────────────────
-    async def async_step_fallback(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         errors: dict[str, str] = {}
@@ -285,41 +202,10 @@ class AtmoceConfigFlow(config_entries.ConfigFlow, domain=DOMAIN):
                 return self.async_create_entry(title=title, data=self._data)
 
         return self.async_show_form(
-            step_id="fallback",
-            data_schema=STEP_FALLBACK_SCHEMA,
+            step_id="cloud",
+            data_schema=STEP_CLOUD_SCHEMA,
             errors=errors,
         )
-
-    # ── Reconfigure (batteries added or removed) ─────────────────────────────
-    async def async_step_reconfigure(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Re-state the battery stack without deleting the integration.
-
-        Capacity and power limits are fixed at setup and feed the autonomy
-        sensor and the forced-power sliders, so adding a second battery used to
-        mean removing and re-adding the entry.
-        """
-        entry = self._get_reconfigure_entry()
-
-        if user_input is not None:
-            return self.async_update_reload_and_abort(
-                entry,
-                data_updates=_specs_for(
-                    user_input[CONF_BATTERY_COUNT],
-                    stored_model=entry.data.get(CONF_BATTERY_MODEL),
-                ),
-            )
-
-        schema = vol.Schema(
-            {
-                vol.Required(
-                    CONF_BATTERY_COUNT,
-                    default=_stored_count(entry.data),
-                ): _COUNT_SELECTOR,
-            }
-        )
-        return self.async_show_form(step_id="reconfigure", data_schema=schema)
 
     # ── Reauth (IP changed) ──────────────────────────────────────────────────
     async def async_step_reauth(
@@ -390,23 +276,9 @@ class AtmoceOptionsFlow(config_entries.OptionsFlow):
                 errors["base"] = "cloud_credentials_required"
 
             if not errors:
-                # Credentials belong in entry.data. Update them in place rather
-                # than storing a second copy in entry.options, so the password
-                # only ever exists once on disk.
-                tunables = {k: v for k, v in user_input.items() if k not in CREDENTIAL_KEYS}
-                credentials = {
-                    k: user_input[k] for k in CREDENTIAL_KEYS if k in user_input
-                }
-                if credentials:
-                    self.hass.config_entries.async_update_entry(
-                        self.config_entry,
-                        data={**self.config_entry.data, **credentials},
-                    )
-                return self.async_create_entry(title="", data=tunables)
+                return self.async_create_entry(title="", data=user_input)
 
-        # entry.data holds the credentials, entry.options the tunables — the form
-        # needs both to pre-fill correctly.
-        current = {**self.config_entry.data, **self.config_entry.options}
+        current = self.config_entry.options or self.config_entry.data
 
         schema = vol.Schema(
             {
@@ -425,7 +297,7 @@ class AtmoceOptionsFlow(config_entries.OptionsFlow):
                 vol.Optional(
                     CONF_CLOUD_APP_SECRET,
                     default=current.get(CONF_CLOUD_APP_SECRET, ""),
-                ): _PASSWORD_SELECTOR,
+                ): str,
                 vol.Optional(
                     CONF_CLOUD_WEB_EMAIL,
                     default=current.get(CONF_CLOUD_WEB_EMAIL, ""),
