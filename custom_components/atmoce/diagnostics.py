@@ -3,11 +3,63 @@ from __future__ import annotations
 
 from typing import Any
 
+from homeassistant.components.diagnostics import async_redact_data
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import HomeAssistant
 
-from .const import CONF_CLOUD_APP_KEY, CONF_CLOUD_APP_SECRET, DOMAIN
+from .const import (
+    CONF_CLOUD_APP_KEY,
+    CONF_CLOUD_APP_SECRET,
+    CONF_CLOUD_WEB_EMAIL,
+    CONF_CLOUD_WEB_PASSWORD,
+    DOMAIN,
+)
 from .coordinator import AtmoceCoordinator
+
+# Credentials that must never appear in a diagnostics download — these files are
+# routinely attached to public GitHub issues.
+TO_REDACT = {
+    CONF_CLOUD_APP_KEY,
+    CONF_CLOUD_APP_SECRET,
+    CONF_CLOUD_WEB_EMAIL,
+    CONF_CLOUD_WEB_PASSWORD,
+}
+
+# The storage model comes from an undocumented endpoint, so its fields are not
+# a known list to check against. Redact by shape instead: anything whose name
+# suggests it identifies the owner or locates the site. A settings field slipping
+# through is a nuisance; an address reaching a public issue is not.
+_MODEL_REDACT_HINTS = (
+    "mail",
+    "phone",
+    "mobile",
+    "address",
+    "owner",
+    "name",
+    "latitude",
+    "longitude",
+    "lat",
+    "lng",
+    "token",
+    "user",
+    "account",
+)
+
+
+def _redact_model(value: Any) -> Any:
+    """Recursively blank out owner- or site-identifying fields."""
+    if isinstance(value, dict):
+        return {
+            k: (
+                "**REDACTED**"
+                if any(hint in str(k).lower() for hint in _MODEL_REDACT_HINTS)
+                else _redact_model(v)
+            )
+            for k, v in value.items()
+        }
+    if isinstance(value, list):
+        return [_redact_model(v) for v in value]
+    return value
 
 
 async def async_get_config_entry_diagnostics(
@@ -15,14 +67,11 @@ async def async_get_config_entry_diagnostics(
 ) -> dict[str, Any]:
     coordinator: AtmoceCoordinator = hass.data[DOMAIN][entry.entry_id]
 
-    # Redact sensitive fields
-    safe_data = dict(entry.data)
-    for key in (CONF_CLOUD_APP_KEY, CONF_CLOUD_APP_SECRET):
-        if key in safe_data:
-            safe_data[key] = "**REDACTED**"
-
     return {
-        "config_entry": safe_data,
+        # The options flow stores the same credentials as the initial config
+        # flow, so both mappings need redacting.
+        "config_entry": async_redact_data(entry.data, TO_REDACT),
+        "options": async_redact_data(entry.options or {}, TO_REDACT),
         "coordinator": {
             "active_source": coordinator.active_source,
             "connection_errors": coordinator.connection_errors,
@@ -30,9 +79,14 @@ async def async_get_config_entry_diagnostics(
             "firmware_version": coordinator.firmware_version,
             "hw_version": coordinator.hw_version,
             "battery_model": coordinator.battery_model,
+            "battery_count": coordinator.battery_count,
             "capacity_kwh": coordinator.capacity_kwh,
             "max_charge_kw": coordinator.max_charge_kw,
             "max_discharge_kw": coordinator.max_discharge_kw,
         },
+        # The whole storageModel as the portal returned it. Only three of its
+        # fields are exposed as entities so far; the rest is what tells us which
+        # settings exist and which ones a write must not drop.
+        "storage_model": _redact_model(coordinator.web_model),
         "last_data": coordinator.data,
     }
