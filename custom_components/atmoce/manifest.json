@@ -1,12 +1,12 @@
 {
   "domain": "atmoce",
   "name": "Atmoce Battery",
-  "codeowners": ["@pacorola"],
+  "codeowners": ["@mrkaqz"],
   "config_flow": true,
   "dependencies": [],
-  "documentation": "https://github.com/pacorola/Atmoce_battery_HA",
+  "documentation": "https://github.com/mrkaqz/Atmoce_Solar_HA",
   "iot_class": "local_polling",
-  "issue_tracker": "https://github.com/pacorola/Atmoce_battery_HA/issues",
+  "issue_tracker": "https://github.com/mrkaqz/Atmoce_Solar_HA/issues",
   "loggers": ["custom_components.atmoce"],
   "requirements": ["pymodbus>=3.6.0"],
   "version": "1.5.3"
